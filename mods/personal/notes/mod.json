@@ -1,0 +1,19 @@
+{
+  "place": "none",
+  "title": "笔记",
+  "focusable": true,
+  "palette": [
+    {
+      "title": "笔记面板",
+      "command": "notes.toggle",
+      "group": "笔记",
+      "words": "notes note markdown memo sidebar 笔记 备忘 工作区"
+    },
+    {
+      "title": "新建工作区笔记",
+      "command": "notes.new",
+      "group": "笔记",
+      "words": "notes new create markdown 新建 笔记"
+    }
+  ]
+}
