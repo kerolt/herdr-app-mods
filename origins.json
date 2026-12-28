@@ -1,0 +1,110 @@
+{
+  "mods": {
+    "notes": {
+      "source": "personal",
+      "dir": "mods/personal/notes",
+      "note": "自建工作区笔记面板，数据保存在 ~/.config/herdr-app/data/notes/。"
+    },
+    "crew": {
+      "source": "personal",
+      "dir": "mods/personal/crew",
+      "note": "自建多 agent 编排面板，数据保存在 ~/.config/herdr-app/data/crew/。"
+    },
+    "usage": {
+      "source": "personal",
+      "dir": "mods/personal/usage",
+      "note": "自建用量与订阅额度面板，数据保存在 ~/.config/herdr-app/data/usage/。"
+    },
+    "sheet-tabs-custom": {
+      "source": "official",
+      "dir": "mods/enhanced/sheet-tabs-custom",
+      "upstream": {
+        "repo": "herdrdev/herdr-app",
+        "mod": "sheet-tabs",
+        "cloned_from": { "name": "sheet-tabs", "version": "0.1.21" }
+      },
+      "note": "从官方 sheet-tabs 克隆后定制的顶部标签栏，加入右上角中文面板切换按钮。"
+    },
+    "file-editor": {
+      "source": "third-party",
+      "dir": "mods/enhanced/file-editor",
+      "upstream": {
+        "repo": "stefanoginella/herdr-powertools",
+        "package": "file-editor",
+        "mod": "file-editor",
+        "ref": "main",
+        "commit": "ac4831666953c70e4bef56b207b1684304c16a84"
+      },
+      "note": "本地增强：PDF 解析与查看、drawio 桥接、git gutter 视图等；升级上游前先与上游目录比对。"
+    },
+    "editor-links": {
+      "source": "third-party",
+      "dir": "mods/enhanced/editor-links",
+      "upstream": {
+        "repo": "stefanoginella/herdr-powertools",
+        "package": "file-editor",
+        "mod": "editor-links",
+        "ref": "main",
+        "commit": "ac4831666953c70e4bef56b207b1684304c16a84"
+      },
+      "note": "与本地同为上游原样，是终端文件路径 Cmd-click 的 link handler。"
+    },
+    "file-explorer": {
+      "source": "third-party",
+      "dir": "mods/enhanced/file-explorer",
+      "upstream": {
+        "repo": "stefanoginella/herdr-powertools",
+        "package": "file-explorer",
+        "mod": "file-explorer",
+        "ref": "main",
+        "commit": "ac4831666953c70e4bef56b207b1684304c16a84"
+      },
+      "cloned_from": { "name": "files", "version": "0.1.16" },
+      "note": "由官方 files 克隆改造，现随 Power Tools 套件维护；与 file-editor 等通过 shared 通道联动。"
+    },
+    "git-panel": {
+      "source": "third-party",
+      "dir": "mods/enhanced/git-panel",
+      "upstream": {
+        "repo": "stefanoginella/herdr-powertools",
+        "package": "git-panel",
+        "mod": "git-panel",
+        "ref": "main",
+        "commit": "ac4831666953c70e4bef56b207b1684304c16a84"
+      }
+    },
+    "git-diff": {
+      "source": "third-party",
+      "dir": "mods/enhanced/git-diff",
+      "upstream": {
+        "repo": "stefanoginella/herdr-powertools",
+        "package": "git-diff",
+        "mod": "git-diff",
+        "ref": "main",
+        "commit": "ac4831666953c70e4bef56b207b1684304c16a84"
+      }
+    },
+    "project-search": {
+      "source": "third-party",
+      "dir": "mods/enhanced/project-search",
+      "upstream": {
+        "repo": "stefanoginella/herdr-powertools",
+        "package": "project-search",
+        "mod": "project-search",
+        "ref": "main",
+        "commit": "ac4831666953c70e4bef56b207b1684304c16a84"
+      }
+    },
+    "powertools-settings": {
+      "source": "third-party",
+      "dir": "mods/enhanced/powertools-settings",
+      "upstream": {
+        "repo": "stefanoginella/herdr-powertools",
+        "package": "powertools-settings",
+        "mod": "powertools-settings",
+        "ref": "main",
+        "commit": "ac4831666953c70e4bef56b207b1684304c16a84"
+      }
+    }
+  }
+}

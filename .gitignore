@@ -1,0 +1,17 @@
+# Python 缓存
+__pycache__/
+*.pyc
+
+# 系统文件
+.DS_Store
+
+# Herdr 运行时自动生成
+gpui-kit.d.ts
+jsconfig.json
+*.error
+
+# 上游原版对照仓库（需要时自行 clone 到这里，不提交）
+vendor/
+
+# 部署过程产生的临时文件
+.sync-*
