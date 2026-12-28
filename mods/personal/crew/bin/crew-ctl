@@ -1,0 +1,666 @@
+#!/usr/bin/env python3
+"""
+crew-ctl — Herdr Crew 受控星型通信中继与权限门禁 CLI。
+
+环境变量（由 Herdr crew mod 在启动角色终端时注入）：
+  CREW_DIR      当前编制数据目录（包含 state.json / events.jsonl / briefs/）
+  CREW_ID       编制 ID
+  CREW_MEMBER   当前成员 ID（如 lead-1 / w-1）
+  CREW_ROLE     当前角色：lead | worker
+  CREW_HC_BIN   可选，hc 可执行文件路径
+  CREW_DRY_RUN  设为 1 时不真实执行 hc send/read/wait（供单测使用）
+"""
+
+import argparse
+import fcntl
+import fnmatch
+import json
+import os
+import shutil
+import subprocess
+import sys
+import time
+import uuid
+from contextlib import contextmanager
+from pathlib import Path
+
+LEAD_ONLY_CMDS = {"roster", "dispatch", "read", "wait", "diff", "review"}
+WORKER_ONLY_CMDS = {"my-task", "report"}
+
+
+def now_ms() -> int:
+    return int(time.time() * 1000)
+
+
+def find_hc() -> str:
+    env_bin = os.environ.get("CREW_HC_BIN")
+    if env_bin and os.path.exists(env_bin):
+        return env_bin
+    found = shutil.which("hc")
+    if found:
+        return found
+    fallback = os.path.expanduser("~/.local/bin/hc")
+    if os.path.exists(fallback):
+        return fallback
+    return "hc"
+
+
+def crew_dir() -> Path:
+    d = os.environ.get("CREW_DIR", "").strip()
+    if not d:
+        sys.stderr.write("[crew-ctl] 缺少环境变量 CREW_DIR。\n")
+        sys.exit(2)
+    return Path(d)
+
+
+def actor_info():
+    role = os.environ.get("CREW_ROLE", "").strip().lower()
+    member = os.environ.get("CREW_MEMBER", "").strip()
+    if role not in ("lead", "worker") or not member:
+        sys.stderr.write("[crew-ctl] 缺少或无效的身份环境变量 CREW_ROLE / CREW_MEMBER。\n")
+        sys.exit(2)
+    return role, member
+
+
+@contextmanager
+def crew_lock(base: Path):
+    base.mkdir(parents=True, exist_ok=True)
+    lock_path = base / ".lock"
+    with open(lock_path, "a+", encoding="utf-8") as fp:
+        fcntl.flock(fp.fileno(), fcntl.LOCK_EX)
+        try:
+            yield
+        finally:
+            fcntl.flock(fp.fileno(), fcntl.LOCK_UN)
+
+
+def load_state(base: Path) -> dict:
+    p = base / "state.json"
+    if not p.exists():
+        sys.stderr.write(f"[crew-ctl] 找不到编制状态文件：{p}\n")
+        sys.exit(3)
+    with open(p, "r", encoding="utf-8") as f:
+        return json.load(f)
+
+
+def save_state(base: Path, state: dict) -> None:
+    p = base / "state.json"
+    tmp = base / f".state.json.tmp.{os.getpid()}"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(state, f, ensure_ascii=False, indent=2)
+    os.replace(tmp, p)
+
+
+def append_event(base: Path, event: dict) -> None:
+    ev = {"id": f"ev_{uuid.uuid4().hex[:10]}", "at": now_ms(), **event}
+    with open(base / "events.jsonl", "a", encoding="utf-8") as f:
+        f.write(json.dumps(ev, ensure_ascii=False) + "\n")
+
+
+def run_hc(args: list[str], machine: str | None = None) -> tuple[int, str, str]:
+    if os.environ.get("CREW_DRY_RUN") == "1":
+        return 0, f"[dry-run] hc {' '.join(args)}", ""
+    cmd = [find_hc()] + args
+    proc = subprocess.run(cmd, capture_output=True, text=True)
+    return proc.returncode, proc.stdout, proc.stderr
+
+
+def run_git(cwd: str, args: list[str]) -> tuple[int, str, str]:
+    proc = subprocess.run(["git", "-C", cwd] + args, capture_output=True, text=True)
+    return proc.returncode, proc.stdout, proc.stderr
+
+
+def path_allowed(rel_path: str, allowed_patterns: list[str]) -> bool:
+    if not allowed_patterns:
+        return True
+    norm = rel_path.strip().lstrip("./")
+    for raw in allowed_patterns:
+        pat = raw.strip().lstrip("./")
+        if not pat:
+            continue
+        if pat.endswith("/**"):
+            prefix = pat[:-3].rstrip("/")
+            if norm == prefix or norm.startswith(prefix + "/"):
+                return True
+        elif pat.endswith("/"):
+            prefix = pat.rstrip("/")
+            if norm == prefix or norm.startswith(prefix + "/"):
+                return True
+        if fnmatch.fnmatch(norm, pat) or norm == pat or norm.startswith(pat + "/"):
+            return True
+    return False
+
+
+def scopes_overlap(a: list[str], b: list[str]) -> list[str]:
+    if not a or not b:
+        return []
+    hits = []
+    for pa in a:
+        na = pa.strip().lstrip("./").rstrip("/*")
+        for pb in b:
+            nb = pb.strip().lstrip("./").rstrip("/*")
+            if not na or not nb:
+                continue
+            if na == nb or na.startswith(nb + "/") or nb.startswith(na + "/"):
+                hits.append(f"{pa} <-> {pb}")
+    return hits
+
+
+def git_changed_files(cwd: str, base_ref: str | None = None, is_worktree: bool = False) -> list[str]:
+    if not cwd or not os.path.isdir(cwd):
+        return []
+    files = set()
+    if is_worktree and base_ref:
+        code, out, _ = run_git(cwd, ["diff", "--name-only", f"{base_ref}...HEAD"])
+        if code == 0:
+            for line in out.splitlines():
+                if line.strip():
+                    files.add(line.strip())
+    code, out, _ = run_git(cwd, ["status", "--porcelain"])
+    if code == 0:
+        for line in out.splitlines():
+            if len(line) >= 4:
+                path = line[3:].strip()
+                if " -> " in path:
+                    path = path.split(" -> ", 1)[1].strip()
+                if path:
+                    files.add(path)
+    return sorted(files)
+
+
+def find_worker(state: dict, key: str) -> dict | None:
+    for w in state.get("workers", []):
+        if key in (w.get("memberId"), w.get("name"), w.get("termName"), w.get("terminal")):
+            return w
+    return None
+
+
+def deny_worker(base: Path, member: str, cmd: str, reason: str) -> None:
+    try:
+        with crew_lock(base):
+            append_event(
+                base,
+                {
+                    "type": "violation",
+                    "from": member,
+                    "to": "system",
+                    "command": cmd,
+                    "summary": reason,
+                },
+            )
+    except Exception:
+        pass
+    sys.stderr.write(f"[CREW POLICY DENIED] {reason}\n")
+    sys.exit(13)
+
+
+def cmd_roster(base: Path, args: argparse.Namespace) -> None:
+    with crew_lock(base):
+        state = load_state(base)
+    workers = state.get("workers", [])
+    tasks = {t["id"]: t for t in state.get("tasks", [])}
+    rows = []
+    for w in workers:
+        task = tasks.get(w.get("taskId"))
+        rows.append(
+            {
+                "memberId": w.get("memberId"),
+                "name": w.get("name"),
+                "harness": w.get("harness"),
+                "model": w.get("model"),
+                "terminal": w.get("terminal"),
+                "isolation": w.get("isolation"),
+                "branch": w.get("branch"),
+                "cwd": w.get("cwd"),
+                "allowedPaths": w.get("allowedPaths", []),
+                "task": {
+                    "id": task.get("id"),
+                    "title": task.get("title"),
+                    "status": task.get("status"),
+                }
+                if task
+                else None,
+            }
+        )
+    if args.json:
+        print(json.dumps({"crewId": state.get("id"), "goal": state.get("goal"), "workers": rows}, ensure_ascii=False, indent=2))
+        return
+    print(f"Crew: {state.get('id')} | Goal: {state.get('goal') or '(未设定)'}")
+    if not rows:
+        print("  (暂无编码牛马)")
+        return
+    for r in rows:
+        tinfo = f"{r['task']['title']} [{r['task']['status']}]" if r["task"] else "空闲"
+        iso = f"worktree:{r['branch']}" if r["isolation"] == "worktree" else f"scope:{','.join(r['allowedPaths']) or '*'}"
+        print(f"- {r['memberId']} | {r['name']} ({r['harness']}/{r['model']}) | term={r['terminal']} | {iso} | task={tinfo}")
+
+
+def cmd_dispatch(base: Path, member: str, args: argparse.Namespace) -> None:
+    msg = args.msg or ""
+    if args.file:
+        msg = Path(args.file).read_text(encoding="utf-8")
+    if not msg.strip():
+        sys.stderr.write("[crew-ctl] dispatch 需要 --msg 或 --file 指定任务内容。\n")
+        sys.exit(2)
+
+    scope_list = [s.strip() for s in (args.scope or "").split(",") if s.strip()]
+    warnings = []
+
+    with crew_lock(base):
+        state = load_state(base)
+        worker = find_worker(state, args.worker)
+        if not worker:
+            sys.stderr.write(f"[crew-ctl] 找不到编码牛马：{args.worker}\n")
+            sys.exit(3)
+
+        wid = worker["memberId"]
+        if worker.get("isolation") != "worktree" and scope_list:
+            for other in state.get("workers", []):
+                if other.get("memberId") == wid:
+                    continue
+                overlaps = scopes_overlap(scope_list, other.get("allowedPaths") or [])
+                if overlaps:
+                    warnings.append(f"与 {other.get('memberId')}({other.get('name')}) 路径范围重叠：{', '.join(overlaps)}")
+
+        task_id = f"task-{uuid.uuid4().hex[:6]}"
+        task = {
+            "id": task_id,
+            "workerId": wid,
+            "title": args.title.strip(),
+            "details": msg.strip(),
+            "verify": (args.verify or "").strip(),
+            "allowedPaths": scope_list,
+            "status": "working",
+            "dispatchedAt": now_ms(),
+            "reportedAt": None,
+            "verdict": None,
+            "reviewNotes": None,
+        }
+        state.setdefault("tasks", []).append(task)
+        worker["taskId"] = task_id
+        if scope_list:
+            worker["allowedPaths"] = scope_list
+
+        briefs_dir = base / "briefs"
+        briefs_dir.mkdir(parents=True, exist_ok=True)
+        task_md = briefs_dir / f"{wid}-{task_id}.md"
+        scope_text = ", ".join(scope_list) if scope_list else "请严格限定在任务相关文件内，禁止修改无关模块"
+        verify_text = task["verify"] or "完成后运行与改动相关的检查/测试"
+        ctl_path = Path(__file__).resolve()
+        task_md.write_text(
+            "\n".join(
+                [
+                    f"# 任务书：{task['title']} ({task_id})",
+                    "",
+                    f"- 你的身份：`{wid}`（{worker.get('name')}，编码执行角色）",
+                    f"- 工作目录：`{worker.get('cwd')}`",
+                    f"- 隔离模式：`{worker.get('isolation')}`" + (f"（分支 `{worker.get('branch')}`）" if worker.get("branch") else ""),
+                    f"- 允许改动范围：`{scope_text}`",
+                    f"- 验收标准：`{verify_text}`",
+                    "",
+                    "## 任务详情",
+                    "",
+                    task["details"],
+                    "",
+                    "## 协作铁律（必须遵守）",
+                    "1. 严禁与其他编码牛马交流，严禁运行 `hc ls` / `hc send` / `hc run` 或创建子 Agent。",
+                    "2. 严禁改动允许范围以外的文件。",
+                    f"3. 完成后或遇到阻塞时，**必须**通过以下命令向项目架构师汇报：",
+                    f'   `"{ctl_path}" report --status done --msg "简要说明改动内容与验证结果"`',
+                    f'   若阻塞需要协助：`"{ctl_path}" report --status blocked --msg "阻塞原因"`',
+                    "",
+                ]
+            ),
+            encoding="utf-8",
+        )
+
+        save_state(base, state)
+        append_event(
+            base,
+            {
+                "type": "dispatch",
+                "from": member,
+                "to": wid,
+                "taskId": task_id,
+                "title": task["title"],
+                "summary": msg.strip()[:280],
+                "scope": scope_list,
+                "warnings": warnings,
+            },
+        )
+        worker_term = worker.get("terminal")
+
+    wake_msg = f"[Crew 任务派单 {task_id}] 标题：{task['title']}。请先阅读任务书 {task_md}（或运行 crew-ctl my-task）后立即执行；完成后务必用 crew-ctl report --status done 汇报。"
+    code, out, err = run_hc(["send", worker_term, wake_msg])
+    if code != 0:
+        sys.stderr.write(f"[crew-ctl] 任务已记录，但 hc send 到 {worker_term} 失败：{err.strip() or out.strip()}\n")
+        sys.exit(code)
+
+    result = {"ok": True, "taskId": task_id, "worker": wid, "terminal": worker_term, "brief": str(task_md), "warnings": warnings}
+    if args.json:
+        print(json.dumps(result, ensure_ascii=False, indent=2))
+    else:
+        print(f"已派单 [{task_id}] -> {wid} ({worker_term})：{task['title']}")
+        for w in warnings:
+            print(f"  ⚠ 范围预警：{w}")
+
+
+def cmd_read(base: Path, args: argparse.Namespace) -> None:
+    with crew_lock(base):
+        state = load_state(base)
+        worker = find_worker(state, args.worker)
+    if not worker:
+        sys.stderr.write(f"[crew-ctl] 找不到编码牛马：{args.worker}\n")
+        sys.exit(3)
+    code, out, err = run_hc(["read", "--lines", str(args.lines), worker["terminal"]])
+    if code != 0:
+        sys.stderr.write(err or out)
+        sys.exit(code)
+    sys.stdout.write(out)
+
+
+def cmd_wait(base: Path, args: argparse.Namespace) -> None:
+    with crew_lock(base):
+        state = load_state(base)
+    hc_args = ["wait", "--timeout", str(args.timeout)]
+    if args.all:
+        hc_args += ["--children", "all"]
+    elif args.any or not args.worker:
+        hc_args += ["--children", "any"]
+    else:
+        worker = find_worker(state, args.worker)
+        if not worker:
+            sys.stderr.write(f"[crew-ctl] 找不到编码牛马：{args.worker}\n")
+            sys.exit(3)
+        hc_args.append(worker["terminal"])
+    code, out, err = run_hc(hc_args)
+    if out:
+        sys.stdout.write(out)
+    if err:
+        sys.stderr.write(err)
+    sys.exit(code)
+
+
+def cmd_diff(base: Path, args: argparse.Namespace) -> None:
+    with crew_lock(base):
+        state = load_state(base)
+        worker = find_worker(state, args.worker)
+    if not worker:
+        sys.stderr.write(f"[crew-ctl] 找不到编码牛马：{args.worker}\n")
+        sys.exit(3)
+
+    cwd = worker.get("cwd") or state.get("folder") or ""
+    is_wt = worker.get("isolation") == "worktree"
+    base_ref = state.get("baseRef") or "HEAD"
+    changed = git_changed_files(cwd, base_ref=base_ref, is_worktree=is_wt)
+    allowed = worker.get("allowedPaths") or []
+    violations = [f for f in changed if not path_allowed(f, allowed)] if allowed else []
+
+    stat = ""
+    if cwd and os.path.isdir(cwd):
+        if is_wt and base_ref:
+            _, stat1, _ = run_git(cwd, ["diff", "--stat", f"{base_ref}...HEAD"])
+            _, stat2, _ = run_git(cwd, ["status", "--short"])
+            stat = "\n".join(x for x in (stat1.strip(), stat2.strip()) if x)
+        else:
+            _, stat, _ = run_git(cwd, ["diff", "--stat"])
+            stat = stat.strip()
+
+    payload = {
+        "workerId": worker["memberId"],
+        "name": worker.get("name"),
+        "isolation": worker.get("isolation"),
+        "branch": worker.get("branch"),
+        "cwd": cwd,
+        "changedFiles": changed,
+        "allowedPaths": allowed,
+        "outOfScopeFiles": violations,
+        "stat": stat,
+    }
+    if args.json:
+        print(json.dumps(payload, ensure_ascii=False, indent=2))
+        return
+    print(f"Worker: {worker['memberId']} ({worker.get('name')}) | {worker.get('isolation')}")
+    print(f"改动文件 ({len(changed)}): {', '.join(changed) if changed else '无'}")
+    if violations:
+        print(f"⚠ 越界文件 ({len(violations)}): {', '.join(violations)}")
+    elif allowed:
+        print("✓ 所有改动均在允许范围内")
+    if stat:
+        print("\n" + stat)
+
+
+def cmd_review(base: Path, member: str, args: argparse.Namespace) -> None:
+    verdict = args.verdict
+    notes = (args.msg or "").strip()
+    with crew_lock(base):
+        state = load_state(base)
+        worker = find_worker(state, args.worker)
+        if not worker:
+            sys.stderr.write(f"[crew-ctl] 找不到编码牛马：{args.worker}\n")
+            sys.exit(3)
+        wid = worker["memberId"]
+        worker_term = worker.get("terminal")
+        task_id = worker.get("taskId")
+        task = next((t for t in state.get("tasks", []) if t.get("id") == task_id), None)
+        if task:
+            task["verdict"] = verdict
+            task["reviewNotes"] = notes
+            task["status"] = "approved" if verdict == "approve" else "rework"
+            task["reviewedAt"] = now_ms()
+        save_state(base, state)
+        append_event(
+            base,
+            {
+                "type": "review",
+                "from": member,
+                "to": wid,
+                "taskId": task_id,
+                "verdict": verdict,
+                "summary": notes or ("审阅通过" if verdict == "approve" else "需要返工修改"),
+            },
+        )
+
+    if verdict == "rework":
+        rework_md = base / "briefs" / f"{wid}-rework-{now_ms()}.md"
+        rework_md.parent.mkdir(parents=True, exist_ok=True)
+        rework_md.write_text(f"# 审阅打回意见\n\n{notes or '请按架构师反馈修正实现并重新验证。'}\n", encoding="utf-8")
+        wake = f"[Crew 审阅打回] 架构师要求返工，请阅读 {rework_md} 并修改后重新用 crew-ctl report --status done 汇报。摘要：{notes[:160]}"
+        code, out, err = run_hc(["send", worker_term, wake])
+        if code != 0:
+            sys.stderr.write(f"[crew-ctl] 审阅已记录，但通知 {worker_term} 失败：{err.strip() or out.strip()}\n")
+            sys.exit(code)
+
+    print(f"已记录审阅结论：{wid} -> {verdict}" + (f"（{notes[:80]}）" if notes else ""))
+
+
+def cmd_my_task(base: Path, member: str, args: argparse.Namespace) -> None:
+    with crew_lock(base):
+        state = load_state(base)
+        worker = find_worker(state, member)
+    if not worker:
+        sys.stderr.write(f"[crew-ctl] 当前成员 {member} 不在编制中。\n")
+        sys.exit(3)
+    task = next((t for t in state.get("tasks", []) if t.get("id") == worker.get("taskId")), None)
+    # 严格只返回当前 worker 自己的信息，不泄露其他 worker
+    data = {
+        "memberId": worker["memberId"],
+        "name": worker.get("name"),
+        "cwd": worker.get("cwd"),
+        "isolation": worker.get("isolation"),
+        "branch": worker.get("branch"),
+        "allowedPaths": worker.get("allowedPaths", []),
+        "task": task,
+    }
+    if args.json:
+        print(json.dumps(data, ensure_ascii=False, indent=2))
+        return
+    print(f"身份：{data['memberId']} ({data['name']})")
+    print(f"目录：{data['cwd']}")
+    if data["branch"]:
+        print(f"分支：{data['branch']}")
+    if data["allowedPaths"]:
+        print(f"允许范围：{', '.join(data['allowedPaths'])}")
+    if not task:
+        print("当前暂无已分配任务，请等待架构师派单。")
+        return
+    print(f"\n任务 [{task['id']}]：{task['title']} ({task['status']})")
+    print(task.get("details") or "")
+    if task.get("verify"):
+        print(f"\n验收命令：{task['verify']}")
+    if task.get("reviewNotes"):
+        print(f"\n最新审阅意见：{task['reviewNotes']}")
+
+
+def cmd_report(base: Path, member: str, args: argparse.Namespace) -> None:
+    summary = (args.msg or "").strip()
+    if not summary:
+        sys.stderr.write("[crew-ctl] report 需要 --msg 说明汇报内容。\n")
+        sys.exit(2)
+
+    explicit_files = [f.strip() for f in (args.files or "").split(",") if f.strip()]
+    with crew_lock(base):
+        state = load_state(base)
+        worker = find_worker(state, member)
+        lead = state.get("lead") or {}
+        lead_term = lead.get("terminal")
+        if not worker:
+            sys.stderr.write(f"[crew-ctl] 当前成员 {member} 不在编制中。\n")
+            sys.exit(3)
+        if not lead_term:
+            sys.stderr.write("[crew-ctl] 找不到架构师（Lead）终端，无法汇报。\n")
+            sys.exit(3)
+
+        cwd = worker.get("cwd") or state.get("folder") or ""
+        is_wt = worker.get("isolation") == "worktree"
+        changed = explicit_files or git_changed_files(cwd, base_ref=state.get("baseRef"), is_worktree=is_wt)
+        allowed = worker.get("allowedPaths") or []
+        out_of_scope = [f for f in changed if not path_allowed(f, allowed)] if allowed else []
+
+        task_id = worker.get("taskId")
+        task = next((t for t in state.get("tasks", []) if t.get("id") == task_id), None)
+        if task:
+            if args.status == "done":
+                task["status"] = "in_review"
+                task["reportedAt"] = now_ms()
+            elif args.status == "blocked":
+                task["status"] = "blocked"
+            else:
+                task["status"] = "working"
+
+        save_state(base, state)
+        append_event(
+            base,
+            {
+                "type": "report",
+                "from": member,
+                "to": lead.get("memberId", "lead-1"),
+                "taskId": task_id,
+                "status": args.status,
+                "summary": summary[:400],
+                "files": changed[:30],
+                "outOfScope": out_of_scope[:20],
+            },
+        )
+
+    tag = {"done": "完工待审", "blocked": "阻塞求助", "progress": "进度同步"}[args.status]
+    scope_warn = f" ⚠ 越界文件: {', '.join(out_of_scope[:5])}" if out_of_scope else ""
+    files_note = f" | 改动({len(changed)}): {', '.join(changed[:6])}" if changed else ""
+    lead_msg = (
+        f"[Crew 汇报 · {tag}] 来自 {member} ({worker.get('name')})"
+        f"{files_note}{scope_warn}。"
+        f"摘要：{summary[:240]}。"
+        f"可用 crew-ctl diff {member} 查看变更，并用 crew-ctl review {member} --verdict approve|rework 给出结论。"
+    )
+    code, out, err = run_hc(["send", lead_term, lead_msg])
+    if code != 0:
+        sys.stderr.write(f"[crew-ctl] 汇报已记录到面板，但通知 Lead ({lead_term}) 失败：{err.strip() or out.strip()}\n")
+        sys.exit(code)
+
+    print(f"已向架构师 ({lead_term}) 提交 [{tag}] 汇报。")
+
+
+def build_parser() -> argparse.ArgumentParser:
+    p = argparse.ArgumentParser(prog="crew-ctl", description="Herdr Crew 受控星型通信中继 CLI")
+    sub = p.add_subparsers(dest="cmd", required=True)
+
+    p_roster = sub.add_parser("roster", help="[Lead] 查看编制中的所有编码牛马")
+    p_roster.add_argument("--json", action="store_true")
+
+    p_disp = sub.add_parser("dispatch", help="[Lead] 向指定编码牛马派单")
+    p_disp.add_argument("worker", help="牛马 memberId / 名称")
+    p_disp.add_argument("--title", required=True, help="任务标题")
+    p_disp.add_argument("--msg", help="任务详情")
+    p_disp.add_argument("--file", help="从文件读取任务详情")
+    p_disp.add_argument("--scope", help="逗号分隔允许改动路径（如 src/auth/**,tests/auth/**）")
+    p_disp.add_argument("--verify", help="验收命令")
+    p_disp.add_argument("--json", action="store_true")
+
+    p_read = sub.add_parser("read", help="[Lead] 读取指定牛马终端输出")
+    p_read.add_argument("worker")
+    p_read.add_argument("--lines", type=int, default=100)
+
+    p_wait = sub.add_parser("wait", help="[Lead] 等待牛马完成")
+    p_wait.add_argument("worker", nargs="?")
+    p_wait.add_argument("--all", action="store_true")
+    p_wait.add_argument("--any", action="store_true")
+    p_wait.add_argument("--timeout", type=int, default=180)
+
+    p_diff = sub.add_parser("diff", help="[Lead] 查看牛马改动与越界检查")
+    p_diff.add_argument("worker")
+    p_diff.add_argument("--json", action="store_true")
+
+    p_rev = sub.add_parser("review", help="[Lead] 审阅牛马工作并给出结论")
+    p_rev.add_argument("worker")
+    p_rev.add_argument("--verdict", choices=["approve", "rework"], required=True)
+    p_rev.add_argument("--msg", default="")
+
+    p_my = sub.add_parser("my-task", help="[Worker] 查看分配给自己的任务书")
+    p_my.add_argument("--json", action="store_true")
+
+    p_rep = sub.add_parser("report", help="[Worker] 向架构师单线汇报进度/完工/阻塞")
+    p_rep.add_argument("--status", choices=["progress", "done", "blocked"], default="done")
+    p_rep.add_argument("--msg", required=True)
+    p_rep.add_argument("--files", default="")
+
+    return p
+
+
+def main() -> None:
+    parser = build_parser()
+    args = parser.parse_args()
+    base = crew_dir()
+    role, member = actor_info()
+
+    # 硬性权限门禁：Worker 严禁访问任何 Lead 指令或探测/联系其他 Worker
+    if role == "worker" and args.cmd in LEAD_ONLY_CMDS:
+        deny_worker(
+            base,
+            member,
+            args.cmd,
+            f"Worker '{member}' 被禁止执行 '{args.cmd}'；牛马之间禁止交流或互相观测，仅允许通过 'crew-ctl report' 向架构师汇报。",
+        )
+    if role == "lead" and args.cmd in WORKER_ONLY_CMDS:
+        sys.stderr.write(f"[crew-ctl] Lead 角色无需调用 '{args.cmd}'；请使用 roster / dispatch / diff / review。\n")
+        sys.exit(2)
+
+    if args.cmd == "roster":
+        cmd_roster(base, args)
+    elif args.cmd == "dispatch":
+        cmd_dispatch(base, member, args)
+    elif args.cmd == "read":
+        cmd_read(base, args)
+    elif args.cmd == "wait":
+        cmd_wait(base, args)
+    elif args.cmd == "diff":
+        cmd_diff(base, args)
+    elif args.cmd == "review":
+        cmd_review(base, member, args)
+    elif args.cmd == "my-task":
+        cmd_my_task(base, member, args)
+    elif args.cmd == "report":
+        cmd_report(base, member, args)
+
+
+if __name__ == "__main__":
+    main()

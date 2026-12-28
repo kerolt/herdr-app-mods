@@ -1,0 +1,25 @@
+{
+  "place": "none",
+  "title": "编排",
+  "focusable": true,
+  "palette": [
+    {
+      "title": "编排面板",
+      "command": "crew.toggle",
+      "group": "编排",
+      "words": "crew orchestrate agent team lead worker 编排 架构师 牛马"
+    },
+    {
+      "title": "编排指挥台（独立窗口）",
+      "command": "crew.popout",
+      "group": "编排",
+      "words": "crew board window 编排 指挥台 窗口"
+    },
+    {
+      "title": "编排角色工坊",
+      "command": "crew.roles",
+      "group": "编排",
+      "words": "crew roles preset model harness 角色 模型 预设"
+    }
+  ]
+}
