@@ -1,0 +1,12 @@
+{
+  "place": "none",
+  "title": "用量",
+  "palette": [
+    {
+      "title": "用量面板",
+      "command": "usage.toggle",
+      "group": "用量",
+      "words": "usage token tokens quota codex gemini magpie 用量 额度"
+    }
+  ]
+}
