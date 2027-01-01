@@ -366,7 +366,6 @@ function renderOutlineSidebar(t, d, host) {
             .child(div().id(`fe-toc-tw-${d.n}-${item.id}`).w(14).h(16).flex_none()
               .flex().items_center().justify_center().text_size(10).text_color(t.dim)
               .when(item.hasChildren, el => el.hover(h => h.text_color(t.foreground))
-                .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
                 .on_click((_e, cx) => {
                   cx.stop_propagation();
                   if (s.collapsed.has(item.id)) s.collapsed.delete(item.id);
@@ -503,7 +502,6 @@ export function renderBody(t, d, frame, current, host, cx) {
           s.selection = null;
           s.drag = null;
         }
-        cx.stop_propagation();
         cx.notify();
         return;
       }
@@ -520,7 +518,6 @@ export function renderBody(t, d, frame, current, host, cx) {
         if (changedSide) cx.notify();
         return;
       }
-      cx.stop_propagation();
       cx.notify();
     })
     .on_window_mouse_move((e, cx) => {

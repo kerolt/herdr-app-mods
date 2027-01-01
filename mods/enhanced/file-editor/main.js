@@ -2384,7 +2384,7 @@ export default class FileEditor extends View {
           return;
         }
         this.drag = null; this.sizing = false;
-        cx.stop_propagation(); cx.notify();
+        cx.notify();
       });
     if (!shown) return interactive;
     return interactive.child(div().absolute().left(current.left).top(current.top).w(current.width).h(current.height).flex_none()
