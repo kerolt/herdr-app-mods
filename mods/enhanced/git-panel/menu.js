@@ -202,7 +202,7 @@ function rows(m) {
     // Under the folder: by their path from it, which tells two of the same name apart.
     if (inside.length) out.push({ section: `Inside ${name(m.base ?? "")}`, rule: out.length > 0 }, ...inside.map((r) => row(r, r.root.startsWith(`${m.base}/`) ? r.root.slice(m.base.length + 1) : r.root)));
   } else if (m.kind === "writer") {
-    out.push({ section: "Commit messages are written by" });
+    out.push({ section: "Commit message model" });
     for (const w of m.writers ?? []) out.push({ label: w.label, icon: w.id === m.writer ? "check" : "none", act: ask({ op: "writer", id: w.id }) });
   } else if (m.kind === "repo") {
     out.push({ section: m.name ?? "Repository" });

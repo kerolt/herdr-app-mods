@@ -1,43 +1,38 @@
-// A commit message written by a coding agent's command-line program, with the change and
-// earlier messages as its prompt. Each program has its own file, `writer-<tool>.js`.
+// A commit message written by a model through Magpie's gateway, with the change and earlier
+// messages as its prompt.
 //
-// The program runs on this machine, also for a repository on another one: git is read there,
-// and what it said is in the prompt. It is given no tools and no project: it runs in the home
-// folder and answers once. The diff can hold text a stranger wrote, so a program that can't be
-// started without tools isn't started. Claude and Codex keep no session; Copilot keeps a local
-// session record. Whatever is in the diff goes to the program's provider.
+// Git is read here, also for a repository on another one, and what it said is in the prompt.
+// The model gets one chat completion with no tools; whatever is in the diff goes to that
+// model's provider.
 
 import { exec, home } from "herdr";
 import { READ } from "./git.js";
-import { needsGit, sh } from "./sh.js";
-import { claude } from "./writer-claude.js";
-import { codex } from "./writer-codex.js";
-import { copilot } from "./writer-copilot.js";
+import { magpie } from "./writer-magpie.js";
 
-// A writer is { tool, name, models, run(who, text, timeout), icon?, color? }. `tool` is also
-// the program's name, and a model's id is the program's own. `run` must start the program with
-// no tools, and resolves with what `exec` gave, or { error } when it didn't start it. Without
-// `icon`, this folder's `<tool>.svg` is drawn. With no saved choice, the first model in this
-// order whose program is installed writes.
-export const WRITERS = [claude, codex, copilot].flatMap(({ models, name, ...adapter }) =>
-  models.map(([model, title]) => ({ ...adapter, id: `${adapter.tool}:${model}`, model, label: `${name} · ${title}` })));
-export const writer = (id, tools) => WRITERS.find((w) => id ? w.id === id : tools?.has(w.tool));
+// A writer is { tool, name, run(who, text, timeout), icon?, color? }. `tool` is also the
+// source's name, and a model's id is `magpie:<model>`. `run` resolves with what `exec` gave,
+// or { error } when it didn't start it. Without `icon`, this folder's `<tool>.svg` is drawn.
+// The model list comes from Magpie's gateway; with no saved choice, the first model in that
+// list writes.
+export function writers(models) {
+  return (models ?? []).map(([model, title]) => ({
+    tool: magpie.tool, name: magpie.name, id: `${magpie.tool}:${model}`, model,
+    label: title, run: magpie.run,
+  }));
+}
 
-// Check the local PATH from the same folder as write(), even for remote worktrees.
-// Never run a writer to detect it. Native Windows exec needs an .exe, not an npm .cmd shim.
-const FIND = `
-suffix=$1; shift
-for tool do
-  path=$(command -v "$tool$suffix") || continue
-  [ -f "$path" ] && [ -x "$path" ] && printf '%s\\n' "$tool"
-done
-exit 0`;
+export const listModels = () => magpie.listModels();
 
-export async function available() {
-  const tools = new Set(WRITERS.map(w => w.tool));
-  const r = await sh(["-c", FIND, "sh", needsGit() ? ".exe" : "", ...tools], { cwd: home(), timeout: 5000 });
-  if (r.code !== 0) throw new Error(r.stderr.trim() || "Could not check the local PATH");
-  return new Set(r.stdout.split(/\r?\n/).filter(tool => tools.has(tool)));
+export function writer(id, models) {
+  const all = writers(models);
+  const saved = id ? all.find((w) => w.id === id) : null;
+  if (saved) return saved;
+  if (typeof id === "string" && id.includes(":")) {
+    const slug = id.slice(id.indexOf(":") + 1);
+    const same = all.filter((w) => w.model === slug || w.model.endsWith(`/${slug}`));
+    if (same.length === 1) return same[0];
+  }
+  return all[0];
 }
 
 // How much of a diff is sent (characters), of one new file, and of new files in all. The
@@ -140,18 +135,17 @@ export function clean(text) {
   return body ? `${heading.trim()}\n\n${wrap(body)}` : heading.trim();
 }
 
-// Claude Code adds a file to the request when the prompt names it as `@path`, Copilot an image
-// named that way, and Codex a skill named as `$name`: by themselves, with every tool off. A diff
-// can hold both, so the prompt holds neither sign: their full-width forms stand for them, and the
-// answer gets them back. A character put beside the sign is not enough: in `@<it>/../file` it is
-// a folder that `..` leaves.
+// Some models take `@path` or `$name` in a message as a mention of a file or skill. No tools are
+// given here, but a diff can hold either sign, so the prompt holds neither: their full-width
+// forms stand for them, and the answer gets them back. A character put beside the sign is not
+// enough: in `@<it>/../file` it is a folder that `..` leaves.
 const WIDE = { "@": "\uff20", "$": "\uff04" };
 const withoutMentions = (text) => `${text.replace(/[@$]/g, (sign) => WIDE[sign])}
 
 In the data above, ${WIDE["@"]} stands for the at sign and ${WIDE["$"]} for the dollar sign.`;
 const withSigns = (text) => text.replaceAll(WIDE["@"], "@").replaceAll(WIDE["$"], () => "$");
 
-// Runs the program. Resolves with { message } or { error }.
+// Runs the model. Resolves with { message } or { error }.
 export async function write(who, text) {
   try {
     const r = await who.run(who, withoutMentions(text), TIMEOUT);

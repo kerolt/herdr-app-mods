@@ -36,7 +36,7 @@
       "title": "Git: Write Commit Message",
       "command": "git-panel.write",
       "group": "Git",
-      "words": "generate ai commit message"
+      "words": "generate ai commit message magpie codex"
     }
   ]
 }

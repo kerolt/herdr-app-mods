@@ -189,6 +189,8 @@ export default class GitPanel extends View {
     // { folder's key: top folder }. And who writes commit messages.
     try { this.choice = JSON.parse(localStorage.getItem("choice") ?? "{}") ?? {}; } catch { this.choice = {}; }
     this.writer = localStorage.getItem("writer");
+    this.writerModels = [];
+    this.writerModelsError = null;
     const split = Number(localStorage.getItem("split"));
     this.split = split > 0 && split < 1 ? split : null;
     this.surveys = new Map();
@@ -689,7 +691,7 @@ export default class GitPanel extends View {
     if (r.op === "repo") { this.choose(r.to); this.refresh(cx); return; }
     if (r.op === "open-checkout") { await this.openCheckout(r, cx); return; }
     if (r.op === "writer") {
-      if (!write.writer(r.id)) return;
+      if (!write.writer(r.id, this.writerModels)) return;
       this.writer = r.id;
       this.remember("writer", r.id);
       if (this.note?.writer) this.note = null;
@@ -830,11 +832,19 @@ export default class GitPanel extends View {
     if (this.note?.writer) this.note = null;
     cx.spawn(async (cx) => {
       try {
-        this.writerTools = await write.available();
+        const listed = await write.listModels();
+        if (listed.error) {
+          this.writerModels = [];
+          this.writerModelsError = listed.error;
+        } else {
+          this.writerModels = listed.models;
+          this.writerModelsError = null;
+        }
         this.writerCheckError = null;
       } catch (e) {
-        this.writerTools = new Set();
-        this.writerCheckError = `Could not check local writers. ${e.message ?? e}`;
+        this.writerModels = [];
+        this.writerModelsError = null;
+        this.writerCheckError = `Could not read Magpie models. ${e.message ?? e}`;
       }
       this.checkingWriters = false;
       if (this.note?.writer && !this.note.error) this.note = null;
@@ -843,18 +853,15 @@ export default class GitPanel extends View {
   }
 
   chooseWriter() {
-    const writers = write.WRITERS.map(({ id, label, tool }) => ({
-      id, label: this.writerTools && !this.writerCheckError && !this.writerTools.has(tool) ? `${label} (missing)` : label,
-    }));
-    this.menu({ kind: "writer", writers, writer: write.writer(this.writer, this.writerTools)?.id });
+    const writers = write.writers(this.writerModels).map(({ id, label }) => ({ id, label }));
+    this.menu({ kind: "writer", writers, writer: write.writer(this.writer, this.writerModels)?.id });
   }
 
   writerProblem(who) {
-    if (this.checkingWriters) return "Checking local writers…";
+    if (this.checkingWriters) return "Checking Magpie models…";
     if (this.writerCheckError) return this.writerCheckError;
-    if (!who && this.writer) return "The saved writer is no longer supported. Choose another writer.";
-    if (!who) return "Install and sign in to Claude Code, Codex or Copilot CLI on this computer, then run Git: Refresh.";
-    if (!this.writerTools?.has(who.tool)) return `${who.label} is unavailable. Install ${who.tool} locally and run Git: Refresh, or choose another writer.`;
+    if (this.writerModelsError) return this.writerModelsError;
+    if (!who) return "Magpie listed no model to use. Run Git: Refresh.";
     return null;
   }
 
@@ -862,7 +869,7 @@ export default class GitPanel extends View {
   generate(cx) {
     const st = this.status, root = this.root, on = this.on;
     if (this.writing || !root || !(st.staged.length + st.unstaged.length)) return;
-    const who = write.writer(this.writer, this.writerTools), key = this.draftKey;
+    const who = write.writer(this.writer, this.writerModels), key = this.draftKey;
     const problem = this.writerProblem(who);
     if (problem) {
       this.note = this.checkingWriters ? { text: problem, writer: true, at: Date.now() } : { error: problem, writer: true, at: Date.now() };
@@ -1296,8 +1303,8 @@ export default class GitPanel extends View {
             (cx) => { if (this.note === note) this.ask({ op: "open-checkout", branch: note.checkout }, cx); }, { label: "Go to Open Checkout" })))
           .when(Boolean(note.refresh), (x) => x.child(this.button(t, "git-note-refresh", ICON("fetch"), "Reload this repository",
             (cx) => { if (this.note === note) { this.note = null; this.refresh(cx); } }, { label: "Refresh" })))
-          .when(Boolean(note.writer && note.error), (x) => x.child(this.button(t, "git-note-writer", ICON("write"), "Choose commit-message writer",
-            () => this.chooseWriter(), { label: "Choose writer…" }))))
+          .when(Boolean(note.writer && note.error), (x) => x.child(this.button(t, "git-note-writer", ICON("write"), "Choose Magpie model",
+            () => this.chooseWriter(), { label: "Choose model…" }))))
         .when(Boolean(note.error), (x) => x.child(div().id("git-note-x").flex_none().cursor_pointer().text_color(t.dim).hover((s) => s.text_color(t.foreground))
           .on_click((_e, cx) => { this.note = null; cx.notify(); }).child("✕")))));
   }
@@ -1502,11 +1509,11 @@ export default class GitPanel extends View {
   }
 
   writerButton(t, total) {
-    const who = this.writing?.who ?? write.writer(this.writer, this.writerTools);
+    const who = this.writing?.who ?? write.writer(this.writer, this.writerModels);
     this.displayedWriter = this.checkingWriters ? null : who?.id;
     const problem = this.writing ? null : this.writerProblem(who);
-    const label = this.checkingWriters && !this.writing ? "Checking writers…" : who?.label ?? "Set up writer…";
-    const tip = this.writing ? `${who.label} is writing…` : problem ?? `Send the diff to ${who.label}. Right-click to choose who writes`;
+    const label = this.checkingWriters && !this.writing ? "Checking Magpie models…" : who?.label ?? "Set up Magpie…";
+    const tip = this.writing ? `${who.label} is writing…` : problem ?? `Send the diff to ${who.label}. Right-click to choose the Magpie model`;
     return h_flex().min_w(0).items_center()
       .child(h_flex().id("git-write").min_w(0).h(24).px(5).gap(4).items_center().rounded(6).text_size(11.5)
         .text_color(this.writing ? t.accent : total ? t.muted : t.dim).tooltip(tip)
@@ -1517,7 +1524,7 @@ export default class GitPanel extends View {
         .when(Boolean(who), (e) => e.child(svg(who.icon ?? ICON(who.tool)).size(11).flex_none()
           .when(Boolean(who.color), (icon) => icon.text_color(who.color))))
         .child(div().min_w(0).truncate().child(label)))
-      .child(this.button(t, "git-choose-writer", CHROME("chevron-down"), "Choose commit-message writer", () => this.chooseWriter()));
+      .child(this.button(t, "git-choose-writer", CHROME("chevron-down"), "Choose Magpie model", () => this.chooseWriter()));
   }
 
   work(t) {
