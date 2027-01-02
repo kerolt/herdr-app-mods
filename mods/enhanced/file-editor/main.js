@@ -46,11 +46,11 @@ import * as gutter from "./gutter.js";
 import * as remote from "./remote.js";
 import * as fieldKeys from "./fieldkeys.js";
 import * as previews from "./preview.js";
-import * as mediaZoom from "./media-zoom.mjs";
+import * as mediaZoom from "./media-zoom.js";
 import * as pdfViewer from "./pdf-viewer.js";
 import * as gitDiffView from "./git-diff-view.js";
 import { formatShortcut } from "./shortcut.js";
-import { scanMarkdownImages } from "./markdown-images.mjs";
+import { scanMarkdownImages } from "./markdown-images.js";
 import { closeMedia, mediaFor, prepareMedia, retryMedia } from "./markdown-media.js";
 
 const MOD = "file-editor";

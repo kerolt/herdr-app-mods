@@ -1,4 +1,4 @@
-// node --test packages/git-diff/mods/git-diff/history.test.mjs
+// node --test packages/git-diff/mods/git-diff/history.test.js
 import test from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";

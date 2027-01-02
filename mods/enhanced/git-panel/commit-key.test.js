@@ -1,4 +1,4 @@
-// node --test packages/git-panel/mods/git-panel/commit-key.test.mjs
+// node --test packages/git-panel/mods/git-panel/commit-key.test.js
 // Cmd+Enter in the commit message commits the text as it was typed. Herdr's own field answers the
 // key with a line break first, so the panel binds it before the field gets it.
 import test from "node:test";

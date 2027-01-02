@@ -1,4 +1,4 @@
-// node --test mods/git-diff/review.test.mjs
+// node --test mods/git-diff/review.test.js
 import test from "node:test";
 import assert from "node:assert/strict";
 import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";

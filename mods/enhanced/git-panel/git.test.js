@@ -1,4 +1,4 @@
-// node --test packages/git-panel/mods/git-panel/git.test.mjs
+// node --test packages/git-panel/mods/git-panel/git.test.js
 import test from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";

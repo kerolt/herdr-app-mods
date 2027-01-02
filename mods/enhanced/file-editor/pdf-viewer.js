@@ -7,7 +7,7 @@
 import { div, image, svg } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
 import { settings, notify, window as app } from "herdr";
-import * as mediaZoom from "./media-zoom.mjs";
+import * as mediaZoom from "./media-zoom.js";
 import * as previews from "./preview.js";
 import * as pdfMeta from "./pdf-meta.js";
 import { extractOutline, extractPageText } from "./pdf-extract.js";

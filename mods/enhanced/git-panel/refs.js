@@ -1,6 +1,6 @@
 // What the Refs view lists, from what the panel read: its sections, their rows in order, what
 // a filter leaves of them and how many are held back. Nothing here touches the app, so it runs
-// under `node` (refs.test.mjs).
+// under `node` (refs.test.js).
 
 // Rows drawn in a section before "Show all". Few tags: day to day only the newest matter.
 export const TAGS = 5, MOST = 100;

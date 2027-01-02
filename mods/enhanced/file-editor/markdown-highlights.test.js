@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
 import { find, markdownLinks, previewHighlights } from "./edit.js";
-import { scanMarkdownImages } from "./markdown-images.mjs";
+import { scanMarkdownImages } from "./markdown-images.js";
 
 const source = readFileSync(new URL("../../../../README.md", import.meta.url), "utf8");
 const links = markdownLinks(source);

@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { events, view } from "../../../../docs/tests/mod-view.mjs";
-import * as mediaZoom from "./media-zoom.mjs";
+import * as mediaZoom from "./media-zoom.js";
 import * as edit from "./edit.js";
 import { formatShortcut } from "./shortcut.js";
 

@@ -1,4 +1,4 @@
-// node --test packages/git-panel/mods/git-panel/pulls.test.mjs
+// node --test packages/git-panel/mods/git-panel/pulls.test.js
 import test from "node:test";
 import assert from "node:assert/strict";
 import { view, functionsFrom } from "../../../../docs/tests/mod-view.mjs";

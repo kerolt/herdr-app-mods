@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
-import { scanMarkdownImages } from "./markdown-images.mjs";
+import { scanMarkdownImages } from "./markdown-images.js";
 
 test("standalone pictures retain their exact UTF-16 offsets across CRLF and Unicode", () => {
   const image = '![图 📷](<../images/示例%20(2).PNG> "A title")';

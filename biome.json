@@ -6,7 +6,7 @@
     "useIgnoreFile": true
   },
   "files": {
-    "includes": ["mods/**/*.js", "mods/**/*.mjs", "mods/**/*.json", "*.json"]
+    "includes": ["mods/**/*.js", "mods/**/*.json", "*.json"]
   },
   "formatter": {
     "enabled": true,
