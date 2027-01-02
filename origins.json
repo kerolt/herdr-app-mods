@@ -3,7 +3,7 @@
     "notes": {
       "source": "personal",
       "dir": "mods/personal/notes",
-      "note": "自建工作区笔记面板，数据保存在 ~/.config/herdr-app/data/notes/。"
+      "note": "自建工作区笔记面板，笔记按工作区所属机器保存在该机器的 ~/.config/herdr-app/data/notes/workspaces/ 下。"
     },
     "crew": {
       "source": "personal",

@@ -1,24 +1,41 @@
 // Herdr App 工作区笔记 Mod（notes）主入口。
 // - 侧边栏以卡片列表展示当前工作区（space）的 Markdown 笔记；
 // - 点击卡片可在侧边栏内预览与编辑 Markdown，亦支持弹出独立窗口分栏预览编辑；
+// - 每张笔记卡片与详情页提供复制路径、将路径填入工作区终端输入框的按钮；
 // - 每张卡片右侧提供垃圾桶删除按钮，点击后弹出二次确认框才执行删除；
-// - 所有笔记保存在本机 ~/.config/herdr-app/data/notes/ 下，不写入工作区目录，全面兼容远程机器工作区。
+// - 笔记以 Markdown 文件保存在工作区所属机器的配置目录 data/notes/workspaces/ 下，与本机或远程工作区一一对应。
 import { View, div, svg } from "gpui-kit";
 import { Editor, EditorState, Input, InputState, TextView, h_flex, v_flex } from "gpui-base";
 import {
-  checking, closeOverlay, layout, nextCommand, openOverlay, panes, props, run,
-  setShared, settings, shared, spaces, theme,
+  agents,
+  checking,
+  closeOverlay,
+  focused,
+  layout,
+  nextCommand,
+  notify,
+  openOverlay,
+  panes,
+  props,
+  run,
+  setShared,
+  settings,
+  shared,
+  spaces,
+  theme
 } from "herdr";
-import {
-  deriveNoteExcerpt, deriveNoteTitle, filterNotes, formatRelativeTime,
-} from "./helpers.mjs";
-import {
-  createWorkspaceNote, loadWorkspaceNotes, updateWorkspaceNote,
-} from "./store.js";
+import { deriveNoteExcerpt, deriveNoteTitle, filterNotes, formatRelativeTime, pickSpaceTerminal } from "./helpers.js";
+import { createWorkspaceNote, loadWorkspaceNotes, updateWorkspaceNote, workspaceNotePath } from "./store.js";
 import { DeleteConfirmController, openDeleteConfirm } from "./confirm-dialog.js";
 import {
-  ICONS, MOD_ID, actionBtn, iconBtn, markdownSyntaxColors, modeSwitch,
-  openExternalUrl, stopClick,
+  ICONS,
+  MOD_ID,
+  actionBtn,
+  iconBtn,
+  markdownSyntaxColors,
+  modeSwitch,
+  openExternalUrl,
+  stopClick
 } from "./ui.js";
 
 const AUTOSAVE_MS = 350;
@@ -35,13 +52,13 @@ function findNode(node, id) {
 
 function spaceSnapshot(space) {
   if (!space) return null;
-  const tabIds = new Set((space.tabs ?? []).map((t) => t.id));
-  const live = panes().find((p) => tabIds.has(p.tab) && p.cwd);
+  const tabIds = new Set((space.tabs ?? []).map(t => t.id));
+  const live = panes().find(p => tabIds.has(p.tab) && p.cwd);
   return {
     id: space.id,
     name: space.name ?? "",
     machine: space.machine ?? null,
-    folder: live?.cwd || space.folder || "",
+    folder: live?.cwd || space.folder || ""
   };
 }
 
@@ -199,16 +216,18 @@ export default class NotesView extends View {
     if (this.popout) {
       const targetId = props()?.spaceId;
       if (targetId) {
-        return all.find((s) => s.id === targetId) ?? {
-          id: targetId,
-          name: props()?.spaceName ?? "",
-          machine: props()?.machine ?? null,
-          folder: props()?.folder ?? "",
-          tabs: [],
-        };
+        return (
+          all.find(s => s.id === targetId) ?? {
+            id: targetId,
+            name: props()?.spaceName ?? "",
+            machine: props()?.machine ?? null,
+            folder: props()?.folder ?? "",
+            tabs: []
+          }
+        );
       }
     }
-    return all.find((s) => s.active) ?? null;
+    return all.find(s => s.active) ?? null;
   }
 
   cancelSaveTimer() {
@@ -234,7 +253,7 @@ export default class NotesView extends View {
 
     this.titleInput = InputState.new({
       placeholder: "笔记标题（留空将自动取 Markdown 首行）",
-      value: title ?? "",
+      value: title ?? ""
     });
     this.titleInput.on("change", (_e, cx) => {
       this.draftTitle = this.titleInput.value();
@@ -265,7 +284,7 @@ export default class NotesView extends View {
       font_family: settings()?.font_family,
       font_size: editorFontSize(),
       tab_size: 2,
-      syntax: markdownSyntaxColors(t),
+      syntax: markdownSyntaxColors(t)
     });
     this.editorState.on("change", (_e, cx) => {
       this.draftContent = this.editorState.value();
@@ -287,7 +306,7 @@ export default class NotesView extends View {
 
   scheduleSave(cx) {
     this.cancelSaveTimer();
-    this.saveTimer = cx.timer.after(AUTOSAVE_MS, (cx) => {
+    this.saveTimer = cx.timer.after(AUTOSAVE_MS, cx => {
       this.saveTimer = null;
       this.flushSave(cx);
     });
@@ -304,7 +323,7 @@ export default class NotesView extends View {
     this.saving = true;
     this.dirty = false;
     // 立即乐观更新内存中的卡片列表，返回列表时零延迟反映最新标题与摘要
-    const localIdx = this.notes.findIndex((n) => n.id === noteId);
+    const localIdx = this.notes.findIndex(n => n.id === noteId);
     if (localIdx >= 0) {
       const prev = this.notes[localIdx];
       if (prev.title !== title || prev.content !== content) {
@@ -316,34 +335,85 @@ export default class NotesView extends View {
     }
     cx?.notify?.();
 
-    const doWrite = async (cbCx) => {
-      try {
-        const updated = await updateWorkspaceNote(space, noteId, { title, content });
-        if (updated && this.spaceId === space.id) {
-          const idx = this.notes.findIndex((n) => n.id === noteId);
-          if (idx >= 0) {
-            const copy = [...this.notes];
-            copy[idx] = updated;
-            copy.sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
-            this.notes = copy;
-          }
-        }
-      } catch (err) {
-        this.error = `保存失败：${err?.message ?? err}`;
-        this.dirty = true;
-      } finally {
-        this.saving = false;
-        cbCx?.notify?.();
-      }
-    };
-
     if (cx?.spawn) {
-      cx.spawn(async (cbCx) => {
-        await doWrite(cbCx);
+      cx.spawn(async cbCx => {
+        await this.writeDraft(space, noteId, title, content, cbCx);
       });
     } else {
-      doWrite(null);
+      this.writeDraft(space, noteId, title, content, null);
     }
+  }
+
+  async writeDraft(space, noteId, title, content, cbCx) {
+    try {
+      const updated = await updateWorkspaceNote(space, noteId, { title, content });
+      if (updated && this.spaceId === space.id) {
+        const idx = this.notes.findIndex(n => n.id === noteId);
+        if (idx >= 0) {
+          const copy = [...this.notes];
+          copy[idx] = updated;
+          copy.sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
+          this.notes = copy;
+        }
+      }
+      return updated;
+    } catch (err) {
+      this.error = `保存失败：${err?.message ?? err}`;
+      this.dirty = true;
+      return null;
+    } finally {
+      this.saving = false;
+      cbCx?.notify?.();
+    }
+  }
+
+  copyNotePath(note, cx) {
+    const space = this.spaceMeta;
+    if (!space?.id || !note?.id) return;
+    cx.spawn(async spawnCx => {
+      try {
+        const path = await workspaceNotePath(space, note.id);
+        if (!path) return;
+        spawnCx.write_to_clipboard(path);
+        notify({ title: "已复制笔记路径", body: path, level: "success" });
+      } catch (err) {
+        notify({ title: "复制笔记路径失败", body: String(err?.message ?? err), level: "error" });
+      }
+    });
+  }
+
+  insertNotePath(note, cx) {
+    const space = this.spaceMeta;
+    if (!space?.id || !note?.id) return;
+    cx.spawn(async spawnCx => {
+      try {
+        // 先写完当前草稿，确保 agent 读到的是最新内容
+        if (this.dirty && this.openNoteId === note.id) {
+          this.cancelSaveTimer();
+          this.saving = true;
+          this.dirty = false;
+          await this.writeDraft({ ...space }, note.id, this.draftTitle, this.draftContent, spawnCx);
+          if (this.dirty) return;
+        }
+
+        const path = await workspaceNotePath(space, note.id);
+        if (!path) return;
+        // 路径插入目标终端输入框，不自动提交，方便继续补充内容
+        const target = pickSpaceTerminal(
+          { focused: focused(), agents: agents(), spaces: spaces(), panes: panes() },
+          space.id
+        );
+        if (!target) {
+          notify({ title: "当前工作区没有可用终端", level: "warning" });
+          return;
+        }
+        spawnCx.write_to_clipboard(path);
+        run("pane.focus", { terminal: target });
+        run("terminal.paste");
+      } catch (err) {
+        notify({ title: "填入笔记路径失败", body: String(err?.message ?? err), level: "error" });
+      }
+    });
   }
 
   loadNotesFor(spaceMeta, cx, opts = {}) {
@@ -352,7 +422,7 @@ export default class NotesView extends View {
     if (!targetSpaceId || checking()) return;
     this.loading = true;
     this.error = "";
-    cx.spawn(async (cx) => {
+    cx.spawn(async cx => {
       try {
         const list = await loadWorkspaceNotes(spaceMeta);
         if (this.spaceId !== targetSpaceId) return;
@@ -360,7 +430,7 @@ export default class NotesView extends View {
         this.loading = false;
 
         if (this.openNoteId) {
-          const current = list.find((n) => n.id === this.openNoteId);
+          const current = list.find(n => n.id === this.openNoteId);
           if (!current) {
             this.closeDetail(cx, { skipFlush: true });
             if (this.popout && props()?.overlay) closeOverlay(props().overlay);
@@ -444,11 +514,11 @@ export default class NotesView extends View {
     const space = this.spaceMeta;
     if (!space?.id || checking()) return;
     if (this.openNoteId) this.flushSave(cx);
-    cx.spawn(async (cx) => {
+    cx.spawn(async cx => {
       try {
         const created = await createWorkspaceNote(space, { title: "", content: "" });
         if (!created || this.spaceId !== space.id) return;
-        this.notes = [created, ...this.notes.filter((n) => n.id !== created.id)];
+        this.notes = [created, ...this.notes.filter(n => n.id !== created.id)];
         this.openNote(created, "edit", cx);
         this.titleInput?.focus?.();
       } catch (err) {
@@ -463,7 +533,7 @@ export default class NotesView extends View {
     openDeleteConfirm({
       space: this.spaceMeta,
       noteId: note.id,
-      title: deriveNoteTitle(note),
+      title: deriveNoteTitle(note)
     });
   }
 
@@ -483,8 +553,8 @@ export default class NotesView extends View {
         machine: this.spaceMeta.machine,
         folder: this.spaceMeta.folder,
         noteId: this.openNoteId,
-        mode: "split",
-      },
+        mode: "split"
+      }
     });
   }
 
@@ -530,7 +600,7 @@ export default class NotesView extends View {
       if (actAt > this.lastActionAt && Date.now() - actAt < 5000) {
         this.lastActionAt = actAt;
         if (act?.type === "new") {
-          cx.spawn(async (cx) => {
+          cx.spawn(async cx => {
             await cx.sleep(0);
             this.createAndOpenNote(cx);
           });
@@ -550,22 +620,14 @@ export default class NotesView extends View {
       .gap(6)
       .flex_none()
       .items_center()
-      .when(!bare, (el) => el.border_b(1).border_color(t.border))
+      .when(!bare, el => el.border_b(1).border_color(t.border))
       .child(svg(ICONS.note).size(14).flex_none().text_color(t.accent))
       .child(div().font_semibold().text_size(13).text_color(t.foreground).child("笔记"))
-      .when(Boolean(space?.name), (el) =>
-        el.child(
-          div()
-            .flex_1()
-            .min_w(0)
-            .truncate()
-            .text_size(11.5)
-            .text_color(t.dim)
-            .child(`· ${space.name}`),
-        ),
+      .when(Boolean(space?.name), el =>
+        el.child(div().flex_1().min_w(0).truncate().text_size(11.5).text_color(t.dim).child(`· ${space.name}`))
       )
-      .when(!space?.name, (el) => el.child(div().flex_1()))
-      .when(Boolean(space?.machine), (el) =>
+      .when(!space?.name, el => el.child(div().flex_1()))
+      .when(Boolean(space?.machine), el =>
         el.child(
           div()
             .h(18)
@@ -577,11 +639,11 @@ export default class NotesView extends View {
             .text_size(10)
             .font_medium()
             .text_color(t.muted)
-            .tooltip(`远程机器 ${space.machine} · 笔记仅保存在本机`)
-            .child(space.machine),
-        ),
+            .tooltip(`笔记保存在远端机器 ${space.machine}`)
+            .child(space.machine)
+        )
       )
-      .when(hasNotes || this.searchOpen, (el) =>
+      .when(hasNotes || this.searchOpen, el =>
         el.child(
           iconBtn(
             t,
@@ -599,21 +661,21 @@ export default class NotesView extends View {
               }
               cx.notify();
             },
-            { active: this.searchOpen },
-          ),
-        ),
+            { active: this.searchOpen }
+          )
+        )
       )
-      .when(Boolean(space?.id), (el) =>
+      .when(Boolean(space?.id), el =>
         el.child(
           iconBtn(t, "notes-new-btn", ICONS.plus, "新建笔记", (_e, cx) => this.createAndOpenNote(cx), {
-            iconSize: 14,
-          }),
-        ),
+            iconSize: 14
+          })
+        )
       )
-      .when(Boolean(this.panelId), (el) =>
+      .when(Boolean(this.panelId), el =>
         el.child(
-          iconBtn(t, "notes-close-panel", ICONS.close, "关闭面板", () => run("layout.hide", { id: this.panelId })),
-        ),
+          iconBtn(t, "notes-close-panel", ICONS.close, "关闭面板", () => run("layout.hide", { id: this.panelId }))
+        )
       );
 
     const searchBar = h_flex()
@@ -633,19 +695,19 @@ export default class NotesView extends View {
           .border_color(this.searchFocused ? t.accent : t.input)
           .bg(t.surface)
           .text_size(12)
-          .text_color(t.foreground),
+          .text_color(t.foreground)
       )
-      .when(Boolean(this.searchQuery), (el) =>
+      .when(Boolean(this.searchQuery), el =>
         el.child(
           iconBtn(t, "notes-clear-search", ICONS.close, "清空搜索", (_e, cx) => {
             this.searchQuery = "";
             this.searchInput.set_value("");
             cx.notify();
-          }),
-        ),
+          })
+        )
       );
 
-    const renderCard = (note) => {
+    const renderCard = note => {
       const title = deriveNoteTitle(note);
       const excerpt = deriveNoteExcerpt(note, 110);
       const updated = formatRelativeTime(note.updatedAt);
@@ -662,28 +724,20 @@ export default class NotesView extends View {
         .border_1()
         .border_color(t.border)
         .cursor_pointer()
-        .hover((s) => s.bg(t.hover).border_color(t.input))
+        .hover(s => s.bg(t.hover).border_color(t.input))
         .on_click((_e, cx) => this.openNote(note, "preview", cx))
         .child(
           v_flex()
             .flex_1()
             .min_w(0)
             .gap(4)
-            .child(
-              div()
-                .w_full()
-                .truncate()
-                .text_size(12.8)
-                .font_semibold()
-                .text_color(t.foreground)
-                .child(title),
-            )
+            .child(div().w_full().truncate().text_size(12.8).font_semibold().text_color(t.foreground).child(title))
             .child(
               div()
                 .w_full()
                 .text_size(11.5)
                 .text_color(excerpt ? t.muted : t.dim)
-                .child(excerpt || "暂无正文内容"),
+                .child(excerpt || "暂无正文内容")
             )
             .child(
               h_flex()
@@ -701,32 +755,55 @@ export default class NotesView extends View {
                     .text_size(9.5)
                     .font_medium()
                     .text_color(t.muted)
-                    .child("MD"),
+                    .child("MD")
                 )
-                .when(Boolean(updated), (el) => el.child(updated))
-                .when(charCount > 0, (el) => el.child(`· ${charCount} 字`)),
-            ),
+                .when(Boolean(updated), el => el.child(updated))
+                .when(charCount > 0, el => el.child(`· ${charCount} 字`))
+            )
         )
         .child(
-          div()
-            .id(`note-trash-${note.id}`)
-            .size(26)
+          h_flex()
             .flex_none()
-            .flex()
-            .items_center()
-            .justify_center()
-            .rounded(6)
-            .text_color(t.dim)
-            .hover((s) => s.bg(t.surface).text_color(t.ansi1))
-            .cursor_pointer()
-            .accessibility_label("删除笔记")
-            .tooltip("删除笔记")
-            .on_mouse_down("left", stopClick)
-            .on_click((_e, cx) => {
-              cx.stop_propagation();
-              this.askDeleteNote(note);
-            })
-            .child(svg(ICONS.trash).size(13)),
+            .gap(2)
+            .child(
+              iconBtn(
+                t,
+                `note-copy-${note.id}`,
+                ICONS.copy,
+                "复制笔记路径",
+                (_e, cx) => {
+                  cx.stop_propagation();
+                  this.copyNotePath(note, cx);
+                },
+                { size: 26, iconSize: 13 }
+              )
+            )
+            .child(
+              iconBtn(
+                t,
+                `note-ask-${note.id}`,
+                ICONS.ask,
+                "将笔记路径填入工作区终端",
+                (_e, cx) => {
+                  cx.stop_propagation();
+                  this.insertNotePath(note, cx);
+                },
+                { size: 26, iconSize: 13 }
+              )
+            )
+            .child(
+              iconBtn(
+                t,
+                `note-trash-${note.id}`,
+                ICONS.trash,
+                "删除笔记",
+                (_e, cx) => {
+                  cx.stop_propagation();
+                  this.askDeleteNote(note);
+                },
+                { size: 26, iconSize: 13, danger: true }
+              )
+            )
         );
     };
 
@@ -769,13 +846,15 @@ export default class NotesView extends View {
                 .gap(7)
                 .items_center()
                 .child(svg(ICONS.note).size(15).flex_none().text_color(t.accent))
-                .child(div().text_size(13).font_semibold().text_color(t.foreground).child("当前工作区暂无笔记")),
+                .child(div().text_size(13).font_semibold().text_color(t.foreground).child("当前工作区暂无笔记"))
             )
             .child(
               div()
                 .text_size(11.8)
                 .text_color(t.muted)
-                .child("以 Markdown 格式记录当前工作区的思路、命令或待办。所有笔记均保存在本机应用目录，不会写入本地或远程机器的工作区文件。"),
+                .child(
+                  "以 Markdown 格式记录当前工作区的思路、命令或待办。所有笔记以 Markdown 文件保存在当前工作区所属机器的应用配置目录。"
+                )
             )
             .child(
               h_flex()
@@ -783,10 +862,10 @@ export default class NotesView extends View {
                 .child(
                   actionBtn(t, "notes-empty-create", "新建第一条笔记", (_e, cx) => this.createAndOpenNote(cx), {
                     primary: true,
-                    icon: ICONS.plus,
-                  }),
-                ),
-            ),
+                    icon: ICONS.plus
+                  })
+                )
+            )
         );
     } else if (filtered.length === 0) {
       content = v_flex()
@@ -807,8 +886,8 @@ export default class NotesView extends View {
               this.searchInput.set_value("");
               cx.notify();
             },
-            { small: true },
-          ),
+            { small: true }
+          )
         );
     } else {
       content = v_flex()
@@ -831,12 +910,12 @@ export default class NotesView extends View {
       .overflow_hidden()
       .text_color(t.foreground)
       .text_size(13)
-      .when(!bare, (el) => el.rounded(10).bg(t.background).border_1().border_color(t.border))
+      .when(!bare, el => el.rounded(10).bg(t.background).border_1().border_color(t.border))
       .child(header)
-      .when(this.searchOpen, (el) => el.child(searchBar))
-      .when(Boolean(this.error), (el) => el.child(this.renderErrorBanner(t)))
+      .when(this.searchOpen, el => el.child(searchBar))
+      .when(Boolean(this.error), el => el.child(this.renderErrorBanner(t)))
       .child(content)
-      .when(hasNotes, (el) =>
+      .when(hasNotes, el =>
         el.child(
           h_flex()
             .h(26)
@@ -849,8 +928,8 @@ export default class NotesView extends View {
             .text_size(10.5)
             .text_color(t.dim)
             .child(`共 ${this.notes.length} 条笔记`)
-            .child("仅保存于本机"),
-        ),
+            .child(space?.machine ? `保存在 ${space.machine}` : "保存在本机")
+        )
       );
   }
 
@@ -877,14 +956,14 @@ export default class NotesView extends View {
             this.error = "";
             cx.notify();
           },
-          { size: 20, iconSize: 11 },
-        ),
+          { size: 20, iconSize: 11 }
+        )
       );
   }
 
   renderDetail(t, space, cx) {
     const bare = this.bare && !this.popout;
-    const note = this.notes.find((n) => n.id === this.openNoteId);
+    const note = this.notes.find(n => n.id === this.openNoteId);
     const titleText = deriveNoteTitle({ title: this.draftTitle, content: this.draftContent });
     const updated = formatRelativeTime(note?.updatedAt);
     const saveBadge = this.saving ? "保存中…" : this.dirty ? "未保存" : "已保存";
@@ -893,11 +972,11 @@ export default class NotesView extends View {
       ? [
           { value: "preview", label: "预览", icon: ICONS.eye },
           { value: "split", label: "分栏" },
-          { value: "edit", label: "编辑", icon: ICONS.edit },
+          { value: "edit", label: "编辑", icon: ICONS.edit }
         ]
       : [
           { value: "preview", label: "预览", icon: ICONS.eye },
-          { value: "edit", label: "编辑", icon: ICONS.edit },
+          { value: "edit", label: "编辑", icon: ICONS.edit }
         ];
 
     const header = h_flex()
@@ -908,7 +987,7 @@ export default class NotesView extends View {
       .items_center()
       .border_b(1)
       .border_color(t.border)
-      .when(!this.popout, (el) =>
+      .when(!this.popout, el =>
         el.child(
           h_flex()
             .id("notes-back-btn")
@@ -920,52 +999,57 @@ export default class NotesView extends View {
             .rounded(6)
             .text_size(12)
             .text_color(t.muted)
-            .hover((s) => s.bg(t.hover).text_color(t.foreground))
+            .hover(s => s.bg(t.hover).text_color(t.foreground))
             .cursor_pointer()
             .tooltip("返回笔记列表")
             .on_mouse_down("left", stopClick)
             .on_click((_e, cx) => this.closeDetail(cx))
             .child(svg(ICONS.back).size(13))
-            .child("返回"),
-        ),
+            .child("返回")
+        )
       )
-      .when(this.popout, (el) =>
-        el
-          .child(svg(ICONS.note).size(14).flex_none().text_color(t.accent))
-          .child(
-            div()
-              .flex_1()
-              .min_w(0)
-              .truncate()
-              .text_size(12.5)
-              .font_semibold()
-              .text_color(t.foreground)
-              .child(`${titleText}${space?.name ? ` · ${space.name}` : ""}`),
-          ),
+      .when(this.popout, el =>
+        el.child(svg(ICONS.note).size(14).flex_none().text_color(t.accent)).child(
+          div()
+            .flex_1()
+            .min_w(0)
+            .truncate()
+            .text_size(12.5)
+            .font_semibold()
+            .text_color(t.foreground)
+            .child(`${titleText}${space?.name ? ` · ${space.name}` : ""}`)
+        )
       )
-      .when(!this.popout, (el) => el.child(div().flex_1()))
+      .when(!this.popout, el => el.child(div().flex_1()))
       .child(modeSwitch(t, "notes-mode", modeOptions, this.detailMode, (val, cx) => this.setDetailMode(val, cx)))
-      .when(!this.popout, (el) =>
+      .when(!this.popout, el =>
         el.child(
           iconBtn(t, "notes-popout-btn", ICONS.popout, "独立窗口打开（支持分栏预览）", (_e, cx) =>
-            this.popoutCurrentNote(cx),
-          ),
-        ),
+            this.popoutCurrentNote(cx)
+          )
+        )
       )
-      .when(Boolean(note), (el) =>
-        el.child(
-          iconBtn(t, "notes-detail-trash", ICONS.trash, "删除此笔记", () => this.askDeleteNote(note), {
-            danger: true,
-          }),
-        ),
+      .when(Boolean(note), el =>
+        el
+          .child(iconBtn(t, "notes-detail-copy", ICONS.copy, "复制笔记路径", (_e, cx) => this.copyNotePath(note, cx)))
+          .child(
+            iconBtn(t, "notes-detail-ask", ICONS.ask, "将笔记路径填入工作区终端", (_e, cx) =>
+              this.insertNotePath(note, cx)
+            )
+          )
+          .child(
+            iconBtn(t, "notes-detail-trash", ICONS.trash, "删除此笔记", () => this.askDeleteNote(note), {
+              danger: true
+            })
+          )
       )
-      .when(this.popout && Boolean(props()?.overlay), (el) =>
+      .when(this.popout && Boolean(props()?.overlay), el =>
         el.child(
           iconBtn(t, "notes-popout-close", ICONS.close, "关闭窗口", (_e, cx) => {
             this.flushSave(cx);
             closeOverlay(props().overlay);
-          }),
-        ),
+          })
+        )
       );
 
     const renderPreviewPane = () => {
@@ -982,36 +1066,28 @@ export default class NotesView extends View {
         .px(14)
         .py(12)
         .gap(10)
-        .when(Boolean(explicitTitle) || !hasBody, (el) =>
+        .when(Boolean(explicitTitle) || !hasBody, el =>
           el.child(
             v_flex()
               .gap(3)
               .pb(6)
               .border_b(1)
               .border_color(t.border)
-              .child(
-                div()
-                  .text_size(15.5)
-                  .font_semibold()
-                  .text_color(t.foreground)
-                  .child(titleText),
-              )
-              .when(Boolean(updated), (el) =>
-                el.child(div().text_size(11).text_color(t.dim).child(`更新于 ${updated}`)),
-              ),
-          ),
+              .child(div().text_size(15.5).font_semibold().text_color(t.foreground).child(titleText))
+              .when(Boolean(updated), el => el.child(div().text_size(11).text_color(t.dim).child(`更新于 ${updated}`)))
+          )
         )
-        .when(hasBody, (el) =>
+        .when(hasBody, el =>
           el.child(
             TextView.markdown(`notes-md-${this.openNoteId}-${this.mdRenderRev}`, mdBody)
               .raw_html(false)
               .selectable(true)
               .on_link_click((url, cx) => openExternalUrl(url, cx))
               .text_size(13)
-              .text_color(t.foreground),
-          ),
+              .text_color(t.foreground)
+          )
         )
-        .when(!hasBody, (el) =>
+        .when(!hasBody, el =>
           el.child(
             v_flex()
               .py(18)
@@ -1022,10 +1098,10 @@ export default class NotesView extends View {
                 actionBtn(t, "notes-start-edit", "开始编辑", (_e, cx) => this.setDetailMode("edit", cx), {
                   primary: true,
                   small: true,
-                  icon: ICONS.edit,
-                }),
-              ),
-          ),
+                  icon: ICONS.edit
+                })
+              )
+          )
         );
     };
 
@@ -1036,7 +1112,7 @@ export default class NotesView extends View {
         .min_w(0)
         .p(10)
         .gap(8)
-        .when(Boolean(this.titleInput), (el) =>
+        .when(Boolean(this.titleInput), el =>
           el.child(
             Input.new(this.titleInput)
               .h(30)
@@ -1047,10 +1123,10 @@ export default class NotesView extends View {
               .bg(t.surface)
               .text_size(12.8)
               .font_medium()
-              .text_color(t.foreground),
-          ),
+              .text_color(t.foreground)
+          )
         )
-        .when(Boolean(this.editorState), (el) =>
+        .when(Boolean(this.editorState), el =>
           el.child(
             div()
               .flex_1()
@@ -1069,9 +1145,9 @@ export default class NotesView extends View {
                   .font_family(settings()?.font_family)
                   .text_size(editorFontSize())
                   .flex_1()
-                  .min_h(0),
-              ),
-          ),
+                  .min_h(0)
+              )
+          )
         );
 
     let body;
@@ -1107,9 +1183,9 @@ export default class NotesView extends View {
           .child("Markdown")
           .child("·")
           .child(saveBadge)
-          .when(Boolean(space?.machine), (el) => el.child(`· 本机保存（${space.machine}）`)),
+          .when(Boolean(space?.machine), el => el.child(`· 保存在 ${space.machine}`))
       )
-      .when(this.detailMode === "edit", (el) =>
+      .when(this.detailMode === "edit", el =>
         el.child(
           div()
             .id("notes-done-edit")
@@ -1119,14 +1195,14 @@ export default class NotesView extends View {
             .text_size(11)
             .font_medium()
             .text_color(t.accent)
-            .hover((s) => s.bg(t.hover))
+            .hover(s => s.bg(t.hover))
             .cursor_pointer()
             .on_mouse_down("left", stopClick)
             .on_click((_e, cx) => this.setDetailMode("preview", cx))
-            .child("预览"),
-        ),
+            .child("预览")
+        )
       )
-      .when(this.detailMode === "preview", (el) =>
+      .when(this.detailMode === "preview", el =>
         el.child(
           div()
             .id("notes-quick-edit")
@@ -1136,12 +1212,12 @@ export default class NotesView extends View {
             .text_size(11)
             .font_medium()
             .text_color(t.accent)
-            .hover((s) => s.bg(t.hover))
+            .hover(s => s.bg(t.hover))
             .cursor_pointer()
             .on_mouse_down("left", stopClick)
             .on_click((_e, cx) => this.setDetailMode("edit", cx))
-            .child("编辑"),
-        ),
+            .child("编辑")
+        )
       );
 
     return v_flex()
@@ -1161,9 +1237,9 @@ export default class NotesView extends View {
       .overflow_hidden()
       .text_color(t.foreground)
       .text_size(13)
-      .when(this.popout || !bare, (el) => el.rounded(10).bg(t.background).border_1().border_color(t.border))
+      .when(this.popout || !bare, el => el.rounded(10).bg(t.background).border_1().border_color(t.border))
       .child(header)
-      .when(Boolean(this.error), (el) => el.child(this.renderErrorBanner(t)))
+      .when(Boolean(this.error), el => el.child(this.renderErrorBanner(t)))
       .child(body)
       .child(footer);
   }

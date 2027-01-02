@@ -3,7 +3,7 @@
 export function workspaceFileKey(spaceId) {
   const raw = String(spaceId ?? "").trim();
   if (!raw) return "default";
-  return raw.replace(/[^A-Za-z0-9.-]/g, (ch) => {
+  return raw.replace(/[^A-Za-z0-9.-]/g, ch => {
     if (ch === "_") return "__";
     if (ch === "/") return "_s_";
     return `_x${ch.charCodeAt(0).toString(16)}_`;
@@ -126,9 +126,11 @@ export function sortNotes(notes) {
 }
 
 export function filterNotes(notes, query) {
-  const q = String(query ?? "").trim().toLowerCase();
+  const q = String(query ?? "")
+    .trim()
+    .toLowerCase();
   if (!q) return sortNotes(notes);
-  return sortNotes(notes).filter((n) => {
+  return sortNotes(notes).filter(n => {
     const title = deriveNoteTitle(n).toLowerCase();
     const rawTitle = String(n?.title ?? "").toLowerCase();
     const content = String(n?.content ?? "").toLowerCase();
@@ -143,15 +145,85 @@ export function createNoteObject({ title = "", content = "", now = Date.now() } 
     title: String(title ?? ""),
     content: String(content ?? ""),
     createdAt: now,
-    updatedAt: now,
+    updatedAt: now
   };
+}
+
+function parseFrontValue(raw) {
+  if (raw.startsWith('"')) return JSON.parse(raw);
+  if (/^-?\d+(\.\d+)?$/.test(raw)) return Number(raw);
+  return raw;
+}
+
+// 每篇笔记保存为一个带 front matter 的 Markdown 文件，正文原样保留。
+export function noteToMarkdown(note) {
+  const createdAt = Number(note?.createdAt) || 0;
+  const updatedAt = Number(note?.updatedAt) || createdAt;
+  const front = [
+    "---",
+    `id: ${JSON.stringify(String(note?.id ?? ""))}`,
+    `title: ${JSON.stringify(String(note?.title ?? ""))}`,
+    `createdAt: ${createdAt}`,
+    `updatedAt: ${updatedAt}`,
+    "---",
+    ""
+  ].join("\n");
+  return `${front}${String(note?.content ?? "")}`;
+}
+
+export function parseNoteMarkdown(text, fallbackId = "") {
+  const raw = String(text ?? "");
+  const match = /^---\r?\n([\s\S]*?)\r?\n---\r?\n?/.exec(raw);
+  if (!match) {
+    const now = Date.now();
+    return { id: String(fallbackId ?? ""), title: "", content: raw, createdAt: now, updatedAt: now };
+  }
+
+  const meta = {};
+  for (const line of match[1].split(/\r?\n/)) {
+    const sep = line.indexOf(":");
+    if (sep < 0) continue;
+    meta[line.slice(0, sep).trim()] = parseFrontValue(line.slice(sep + 1).trim());
+  }
+
+  const id = typeof meta.id === "string" && meta.id ? meta.id : String(fallbackId ?? "");
+  const createdAt = Number(meta.createdAt) || 0;
+  return {
+    id,
+    title: typeof meta.title === "string" ? meta.title : "",
+    content: raw.slice(match[0].length),
+    createdAt,
+    updatedAt: Number(meta.updatedAt) || createdAt
+  };
+}
+
+// 选择当前工作区用于接收笔记路径的终端：聚焦终端优先，其次工作区内的 agent，再其次标签页中的终端。
+export function pickSpaceTerminal(target, spaceId) {
+  const focus = target?.focused;
+  if (focus?.space === spaceId) {
+    const focusedTerminal = focus.terminal ?? focus.agent;
+    if (focusedTerminal) return focusedTerminal;
+  }
+  const spaceAgents = (target?.agents ?? []).filter(agent => agent.space === spaceId);
+  const agent = spaceAgents.find(item => item.focused) ?? spaceAgents[0];
+  if (agent?.address) return agent.address;
+
+  const space = (target?.spaces ?? []).find(item => item.id === spaceId);
+  const tabs = [...(space?.tabs ?? [])].sort(
+    (a, b) => Number(Boolean(b.active)) - Number(Boolean(a.active)) || (a.index ?? 0) - (b.index ?? 0)
+  );
+  for (const tab of tabs) {
+    const pane = (target?.panes ?? []).find(item => item.tab === tab.id && item.terminal);
+    if (pane) return pane.terminal;
+  }
+  return null;
 }
 
 export function normalizeWorkspaceDoc(raw, spaceMeta = {}) {
   const notes = Array.isArray(raw?.notes)
     ? raw.notes
-        .filter((item) => item && typeof item === "object" && typeof item.id === "string" && item.id)
-        .map((item) => {
+        .filter(item => item && typeof item === "object" && typeof item.id === "string" && item.id)
+        .map(item => {
           const createdAt = Number(item.createdAt) || Date.now();
           const updatedAt = Number(item.updatedAt) || createdAt;
           return {
@@ -159,7 +231,7 @@ export function normalizeWorkspaceDoc(raw, spaceMeta = {}) {
             title: typeof item.title === "string" ? item.title : "",
             content: typeof item.content === "string" ? item.content : "",
             createdAt,
-            updatedAt,
+            updatedAt
           };
         })
     : [];
@@ -170,6 +242,6 @@ export function normalizeWorkspaceDoc(raw, spaceMeta = {}) {
     spaceName: spaceMeta.name ?? raw?.spaceName ?? "",
     machine: spaceMeta.machine ?? raw?.machine ?? null,
     folder: spaceMeta.folder ?? raw?.folder ?? "",
-    notes: sortNotes(notes),
+    notes: sortNotes(notes)
   };
 }

@@ -15,7 +15,7 @@
 
 ### 自建模块（`mods/personal/`）
 
-- `notes`：工作区 Markdown 笔记面板。支持按工作区管理笔记卡片、在侧边栏内编辑与预览内容、弹出独立双栏窗口；笔记数据保存在本机 `~/.config/herdr-app/data/notes/`，兼容远程主机工作区。
+- `notes`：工作区 Markdown 笔记面板。支持按工作区管理笔记卡片、在侧边栏内编辑与预览内容、弹出独立双栏窗口、复制单篇笔记路径或把路径填入当前工作区终端输入框；每篇笔记以 Markdown 文件保存在工作区所属机器的 `~/.config/herdr-app/data/notes/workspaces/<spaceKey>/` 下，本机与远端主机分别写入各自机器的配置目录。
 - `crew`：多 Agent 协作管理面板。提供右侧抽屉、独立管理窗口与角色配置弹窗，支持分配主控终端与执行终端、向终端发送任务指令、查看工作区代码变更以及发起代码审查。
 - `usage`：多主机 Token 用量与订阅额度面板。主机列表在 `~/.config/herdr-app/data/usage/hosts.json` 中配置，面板内以标签切换全部主机与单台主机、在右上角切换今日、最近 7 天与最近 30 天，点击用量卡片展开 Agent 与模型明细，同时查询 Codex 与 Gemini 的订阅额度。
 

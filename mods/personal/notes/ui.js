@@ -15,6 +15,8 @@ export const ICONS = {
   popout: "mods/notes/icons/popout.svg",
   close: "mods/notes/icons/close.svg",
   search: "mods/notes/icons/search.svg",
+  copy: "mods/notes/icons/copy.svg",
+  ask: "mods/notes/icons/ask.svg"
 };
 
 export function stopClick(_e, cx) {
@@ -44,7 +46,7 @@ export function markdownSyntaxColors(t) {
     quote: t.dim,
     link: t.ansi4,
     strong: t.ansi3,
-    emphasis: t.ansi6,
+    emphasis: t.ansi6
   };
 }
 
@@ -58,13 +60,9 @@ export function iconBtn(t, id, iconPath, label, onClick, opts = {}) {
     .items_center()
     .justify_center()
     .rounded(6)
-    .when(active, (el) => el.bg(t.selected).text_color(t.foreground))
-    .when(!active, (el) => el.text_color(t.muted))
-    .hover((s) =>
-      danger
-        ? s.bg(t.hover).text_color(t.ansi1)
-        : s.bg(t.hover).text_color(t.foreground),
-    )
+    .when(active, el => el.bg(t.selected).text_color(t.foreground))
+    .when(!active, el => el.text_color(t.muted))
+    .hover(s => (danger ? s.bg(t.hover).text_color(t.ansi1) : s.bg(t.hover).text_color(t.foreground)))
     .cursor_pointer()
     .accessibility_label(label)
     .tooltip(label)
@@ -94,10 +92,10 @@ export function actionBtn(t, id, label, onClick, opts = {}) {
     .font_medium()
     .text_color(fg)
     .cursor_pointer()
-    .hover((s) => (primary || danger ? s.opacity(0.88) : s.bg(t.hover)))
+    .hover(s => (primary || danger ? s.opacity(0.88) : s.bg(t.hover)))
     .on_mouse_down("left", stopClick)
     .on_click(onClick)
-    .when(Boolean(icon), (el) => el.child(svg(icon).size(12)))
+    .when(Boolean(icon), el => el.child(svg(icon).size(12)))
     .child(label);
 }
 
@@ -111,7 +109,7 @@ export function modeSwitch(t, idPrefix, options, value, onSelect) {
     .border_1()
     .border_color(t.border)
     .children(
-      options.map((opt) => {
+      options.map(opt => {
         const active = opt.value === value;
         return h_flex()
           .id(`${idPrefix}-${opt.value}`)
@@ -122,13 +120,13 @@ export function modeSwitch(t, idPrefix, options, value, onSelect) {
           .justify_center()
           .rounded(5)
           .text_size(11.5)
-          .when(active, (el) => el.bg(t.selected).text_color(t.foreground).font_medium())
-          .when(!active, (el) => el.text_color(t.muted).hover((s) => s.bg(t.hover).text_color(t.foreground)))
+          .when(active, el => el.bg(t.selected).text_color(t.foreground).font_medium())
+          .when(!active, el => el.text_color(t.muted).hover(s => s.bg(t.hover).text_color(t.foreground)))
           .cursor_pointer()
           .on_mouse_down("left", stopClick)
           .on_click((_e, cx) => onSelect(opt.value, cx))
-          .when(Boolean(opt.icon), (el) => el.child(svg(opt.icon).size(12)))
+          .when(Boolean(opt.icon), el => el.child(svg(opt.icon).size(12)))
           .child(opt.label);
-      }),
+      })
     );
 }
