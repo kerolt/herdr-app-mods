@@ -20,13 +20,6 @@ def num(value):
         return 0
 
 
-def money(value):
-    try:
-        return float(value or 0)
-    except (TypeError, ValueError):
-        return 0.0
-
-
 def parse_ts(text):
     if not text:
         return None
@@ -40,14 +33,12 @@ def empty_usage():
     return {
         "calls": 0, "input": 0, "output": 0,
         "cache_read": 0, "cache_write": 0, "reasoning": 0,
-        "cost": 0.0,
     }
 
 
 def add_usage(target, source):
     for key in ("calls", "input", "output", "cache_read", "cache_write", "reasoning"):
         target[key] += num(source.get(key))
-    target["cost"] += money(source.get("cost"))
 
 
 def usage_of(source):

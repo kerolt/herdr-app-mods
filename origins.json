@@ -13,7 +13,7 @@
     "usage": {
       "source": "personal",
       "dir": "mods/personal/usage",
-      "note": "自建用量与订阅额度面板，数据保存在 ~/.config/herdr-app/data/usage/。"
+      "note": "自建用量与订阅额度面板，主机列表在 ~/.config/herdr-app/data/usage/hosts.json 中配置。"
     },
     "sheet-tabs-custom": {
       "source": "official",
